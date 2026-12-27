@@ -21,7 +21,7 @@ foreach ($size in @(16,32,48,128)) {
   $bitmap.Save((Join-Path $PSScriptRoot "icons/$size.png"),[System.Drawing.Imaging.ImageFormat]::Png)
   $pen.Dispose(); $g.Dispose(); $bitmap.Dispose()
 }
-$files = @('manifest.json','background.js','browser.js','core.js','dav.js','options.html','options.css','options.js','icons','README.md','PRIVACY.md','LICENSE')
+$files = @('manifest.json','background.js','browser.js','core.js','dav.js','extensions.js','options.html','options.css','options.js','icons','README.md','PRIVACY.md','LICENSE')
 $manifest = Get-Content -LiteralPath 'manifest.json' -Raw | ConvertFrom-Json
 foreach ($path in @($manifest.background.service_worker,$manifest.options_page) + @($manifest.icons.PSObject.Properties.Value)) {
   if (-not (Test-Path -LiteralPath $path)) { throw "Missing asset: $path" }

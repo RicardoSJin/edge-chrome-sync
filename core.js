@@ -18,19 +18,20 @@ async function key(pass, salt) {
   const material=await crypto.subtle.importKey('raw',encode(pass),'PBKDF2',false,['deriveKey']);
   return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:ITERATIONS,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
 }
-export async function encrypt(value, pass) {
+// The format doubles as authenticated data, so one cloud file cannot stand in for another.
+export async function encrypt(value, pass, format=FORMAT) {
   const salt=crypto.getRandomValues(new Uint8Array(16)), iv=crypto.getRandomValues(new Uint8Array(12));
   const plaintext=encode(JSON.stringify(value));
   if (plaintext.length > LIMIT / 2) throw Error('数据过大，停止同步。');
-  const data=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encode(FORMAT)},await key(pass,salt),plaintext);
-  return {format:FORMAT,kdf:'PBKDF2-SHA256',iterations:ITERATIONS,salt:b64(salt),iv:b64(iv),data:b64(data)};
+  const data=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encode(format)},await key(pass,salt),plaintext);
+  return {format,kdf:'PBKDF2-SHA256',iterations:ITERATIONS,salt:b64(salt),iv:b64(iv),data:b64(data)};
 }
-export async function decrypt(envelope, pass) {
-  if (!envelope || envelope.format!==FORMAT || envelope.kdf!=='PBKDF2-SHA256' || envelope.iterations!==ITERATIONS || typeof envelope.data!=='string' || envelope.data.length>LIMIT) throw Error('不支持或损坏的加密文件。');
+export async function decrypt(envelope, pass, format=FORMAT) {
+  if (!envelope || envelope.format!==format || envelope.kdf!=='PBKDF2-SHA256' || envelope.iterations!==ITERATIONS || typeof envelope.data!=='string' || envelope.data.length>LIMIT) throw Error('不支持或损坏的加密文件。');
   try {
     const salt=unb64(envelope.salt),iv=unb64(envelope.iv);
     if(salt.length!==16 || iv.length!==12) throw Error();
-    const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:encode(FORMAT)},await key(pass,salt),unb64(envelope.data));
+    const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:encode(format)},await key(pass,salt),unb64(envelope.data));
     return JSON.parse(new TextDecoder().decode(raw));
   } catch { throw Error('解密失败：口令不匹配或云端文件已损坏。未覆盖任何数据。'); }
 }

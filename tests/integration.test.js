@@ -1,6 +1,7 @@
 import {test,beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
-import {encrypt,decrypt,hash,PRIVACY,FONTS} from '../core.js';
+import {encrypt,decrypt,hash,validateDoc,PRIVACY,FONTS} from '../core.js';
+import {LIST_FORMAT,LIST_FILE} from '../extensions.js';
 const clone=x=>structuredClone(x);
 const event=()=>({listeners:[],addListener(fn){this.listeners.push(fn);}});
 // Chrome storage can return dictionary keys in a different insertion order.
@@ -16,7 +17,18 @@ globalThis.chrome={runtime:{id:'test-id',getURL:p=>'chrome-extension://test-id/'
 for(const path of PRIVACY){const [a,b]=path.split('.');chrome.privacy[a][b]={get(o,cb){cb({value:settings[path],levelOfControl:levels[path]||'controllable_by_this_extension'});},set(o,cb){settingWrites.push(path);settings[path]=o.value;cb();},onChange:event()};}
 for(const f of FONTS){chrome.fontSettings['get'+f]=(o,cb)=>cb({pixelSize:settings[f],levelOfControl:'controllable_by_this_extension'});chrome.fontSettings['set'+f]=(o,cb)=>{settings[f]=o.pixelSize;cb();};chrome.fontSettings['on'+f+'Changed']=event();}
 let cloud=null,etag=0,conflict=false,methods=[],afterGet;
+let list=null,listTag=0,listMethods=[],afterListGet,installed=[],granted=true;
+chrome.permissions.contains=async p=>p.permissions?.includes('management')?granted:permissionGranted;
+chrome.management={async getAll(){return clone(installed);}};for(const name of ['onInstalled','onUninstalled','onEnabled','onDisabled'])chrome.management[name]=event();
 globalThis.fetch=async(url,o)=>{
+  if(url.endsWith('/'+LIST_FILE)){
+    listMethods.push(o.method);
+    if(o.method==='LOCK')return new Response(null,{status:405});
+    if(o.method==='GET'){const r=list?new Response(JSON.stringify(list),{headers:{etag:'"'+listTag+'"'}}):new Response('',{status:404});const hook=afterListGet;afterListGet=undefined;if(hook)await hook();return r;}
+    assert.equal(o.method,'PUT');
+    if(list&&o.headers['If-Match']!=='"'+listTag+'"'||!list&&o.headers['If-None-Match']!=='*')return new Response('',{status:412});
+    list=JSON.parse(o.body);listTag++;return new Response(null,{status:201});
+  }
   methods.push(o.method);
   if(o.method==='LOCK')return new Response(null,{status:405});
   if(o.method==='PROPFIND')return new Response('<multistatus/>',{status:207});
@@ -30,6 +42,9 @@ const pass='integration-passphrase-123';
 const config={url:'https://nas.example/sync/',username:'u',password:'p',pass,groups:['bookmarks'],interval:15,auto:false,remember:false,consent:true};
 function message(action,rest={}){return new Promise(resolve=>chrome.runtime.onMessage.listeners[0]({action,...rest},{id:'test-id',url:chrome.runtime.getURL('options.html')},resolve));}
 async function ok(action,rest){const r=await message(action,rest);assert.equal(r.ok,true,r.error);return r.data;}
+const info=(c,name,more={})=>({id:c.repeat(32),name,type:'extension',enabled:true,installType:'normal',updateUrl:'https://clients2.google.com/service/update2/crx',...more});
+const listConfig={...config,extensions:true,deviceName:'台式机 Edge'};
+const readList=()=>decrypt(list,pass,LIST_FORMAT);
 const link=title=>({title,url:'https://example.com/'+title});
 function localBookmark(title){find('1').children=[{id:String(++serial),...link(title)}];find('2').children=[];}
 function doc(title,time=Date.now()-10000){return {version:1,groups:{bookmarks:{time,device:'remote',data:{bar:[link(title)],other:[],mobile:[]}}}};}
@@ -38,6 +53,7 @@ beforeEach(async()=>{
   await new Promise(resolve=>setImmediate(resolve));
   for(const store of Object.values(chrome.storage))for(const k of Object.keys(store.values))delete store.values[k];
   serial=10;failCreate=false;failRemove=false;permissionGranted=true;cloud=null;etag=0;conflict=false;methods=[];afterGet=undefined;alarms.clear();
+  list=null;listTag=0;listMethods=[];afterListGet=undefined;granted=true;installed=[info('a','Alpha'),{...info('p','Bridge'),id:'test-id'}];
   for(const p of PRIVACY){settings[p]=true;delete levels[p];}for(const f of FONTS)settings[f]=16;settingWrites.length=0;
   tree[0].children=tree[0].children.filter(n=>['1','2'].includes(n.id));localBookmark('local');await ok('save',{config});
 });
@@ -228,4 +244,46 @@ test('Importing or exporting during an interrupted operation never evicts its re
   const point=chrome.storage.local.values.journal.backupId;
   for(let i=0;i<6;i++)await ok('importBackup',{backup:await ok('backupNow')});
   assert.equal(chrome.storage.local.values.backups.length,5);assert.ok(chrome.storage.local.values.backups.some(b=>b.id===point));
+});
+test('Extension list needs its own switch, name and permission, and never enters the bookmark document',async()=>{
+  assert.match((await message('extensions')).error,/先勾选/);assert.deepEqual(listMethods,[]);
+  assert.match((await message('save',{config:{...listConfig,deviceName:' '}})).error,/本机名称/);
+  granted=false;assert.match((await message('save',{config:listConfig})).error,/权限/);granted=true;
+  await ok('save',{config:listConfig});const before=clone(tree),statusBefore=clone(chrome.storage.local.values.status);
+  const {doc:result,device}=await ok('extensions');
+  assert.deepEqual(result,await readList());assert.deepEqual(Object.keys(result.devices),[device]);assert.equal(result.devices[device].name,'台式机 Edge');
+  assert.deepEqual(result.devices[device].extensions.map(e=>e.name),['Alpha']);
+  assert.deepEqual(tree,before);assert.deepEqual(chrome.storage.local.values.status,statusBefore);assert.equal(cloud,null);assert.deepEqual(methods,['GET']);
+  // Unchanged lists only read; a direction is still required for bookmarks.
+  listMethods=[];await ok('extensions');assert.deepEqual(listMethods,['GET']);assert.match((await message('sync')).error,/先选择/);
+  // Versions up to 1.2.0 reject unknown categories, so the bookmark file must not gain one.
+  await ok('upload');const main=await decrypt(cloud,pass);assert.deepEqual(Object.keys(main.groups),['bookmarks']);validateDoc(main);
+  await assert.rejects(decrypt(list,pass),/不支持或损坏/);
+});
+test('A wrong passphrase neither creates a list beside existing bookmarks nor overwrites an existing list',async()=>{
+  cloud=await encrypt(doc('remote'),pass);etag++;
+  await ok('save',{config:{...listConfig,pass:'wrong-independent-pass'}});
+  assert.match((await message('extensions')).error,/解密失败/);assert.equal(list,null);
+  await ok('save',{config:listConfig});await ok('extensions');const original=clone(list);
+  await ok('save',{config:{...listConfig,pass:'wrong-independent-pass'}});
+  assert.match((await message('extensions',{edit:{type:'retire',items:[{ids:['b'.repeat(32)],name:'x'}]}})).error,/解密失败/);assert.deepEqual(list,original);
+});
+test('Concurrent list updates are merged by retrying, keeping other devices, marks and unknown fields',async()=>{
+  await ok('save',{config:listConfig});await ok('extensions');
+  const other={name:'Mac ego',browser:'Chromium',time:5,note:'newer version',extensions:[{id:'b'.repeat(32),name:'Beta',enabled:true,source:'chrome',homepage:'',pinned:true}]};
+  afterListGet=async()=>{const d=await readList();d.devices.other=other;d.retired.push({ids:['c'.repeat(32)],name:'Gone',time:1});list=await encrypt(d,pass,LIST_FORMAT);listTag++;};
+  installed.push(info('d','Delta'));
+  const {doc:result,device}=await ok('extensions',{edit:{type:'retire',items:[{ids:['b'.repeat(32)],name:'Beta'}]}});
+  assert.deepEqual(result.devices.other,other);assert.deepEqual(result.retired.map(r=>r.name),['Gone','Beta']);assert.deepEqual(result.devices[device].extensions.map(e=>e.name),['Alpha','Delta']);assert.deepEqual(result,await readList());
+  assert.equal(listMethods.filter(m=>m==='PUT').length,3);
+  await ok('extensions',{edit:{type:'forget',device:'other'}});assert.deepEqual(Object.keys((await readList()).devices),[device]);
+});
+test('Extension changes update the cloud list in the background only when enabled, without touching the sync status',async()=>{
+  const fire=async()=>{for(const e of ['onInstalled','onUninstalled','onEnabled','onDisabled']){alarms.delete('extensions');for(const fn of chrome.management[e].listeners)await fn();assert.equal(alarms.has('extensions'),expected,e);}};
+  let expected=false;await fire();await chrome.runtime.onStartup.listeners[0]();assert.equal(alarms.has('extensions'),false);
+  await ok('save',{config:listConfig});expected=true;await fire();
+  await chrome.alarms.onAlarm.listeners[0]({name:'extensions'});assert.equal(Object.keys((await readList()).devices).length,1);
+  const status=clone(chrome.storage.local.values.status);permissionGranted=false;installed.push(info('d','Delta'));
+  await chrome.alarms.onAlarm.listeners[0]({name:'extensions'});assert.deepEqual(chrome.storage.local.values.status,status);permissionGranted=true;
+  alarms.clear();await chrome.runtime.onStartup.listeners[0]();assert.equal(alarms.has('extensions'),true);
 });
