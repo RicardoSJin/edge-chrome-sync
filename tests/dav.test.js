@@ -35,3 +35,10 @@ test('Competing locks and failed first upload preserve cloud and release locks',
   const failing=server();const bad=new WebDAV(config,(url,o)=>o.method==='PUT'?Promise.reject(new TypeError('network failed')):failing.fetch(url,o));
   await assert.rejects(bad.write({},{doc:null,etag:null}),/网络连接失败/);assert.equal(failing.cloud,null);assert.equal(failing.locked,false);assert.equal(failing.unlocks,1);
 });
+test('An empty file left by an interrupted first upload counts as missing and can be replaced with or without locks',async()=>{
+  const s=server();await s.fetch('',{method:'LOCK'});await s.fetch('',{method:'UNLOCK',headers:{'Lock-Token':'<urn:uuid:test-lock>'}});
+  const dav=new WebDAV(config,(...a)=>s.fetch(...a)),previous=await dav.read();assert.equal(previous.doc,null);
+  await dav.write({data:'recovered'},previous);assert.deepEqual(s.cloud,{data:'recovered'});assert.equal(s.locked,false);
+  let sent;const plain=new WebDAV(config,async(url,o)=>{if(o.method==='LOCK')return new Response(null,{status:405});if(o.method==='GET')return new Response('',{headers:{etag:'"empty"'}});sent=o.headers;return new Response(null,{status:204});});
+  await plain.write({data:1},await plain.read());assert.equal(sent['If-Match'],'"empty"');assert.equal(sent['If-None-Match'],undefined);
+});

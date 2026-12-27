@@ -1,4 +1,4 @@
-import {endpoint} from './core.js';
+import {endpoint,LIMIT} from './core.js';
 const $=id=>document.getElementById(id);
 const groups=['bookmarks','privacy','fonts'];
 let dirty=false;
@@ -16,10 +16,11 @@ async function refresh(reset=false){
   if(!d.backups.length)$('backups').textContent='还没有备份';
   for(const b of d.backups){const item=document.createElement('div');item.className='backup';const text=document.createElement('p');text.textContent=new Date(b.time).toLocaleString()+' · '+b.reason+(d.journal?.backupId===b.id?' · 中断恢复点':'');item.append(text);
     const restore=document.createElement('button');restore.textContent='恢复';restore.onclick=()=>run(async()=>{if(confirm('恢复这份备份将覆盖对应的本地数据，并暂停自动同步。继续？')){await send('restore',{id:b.id});await refresh(true);}});
-    const exportButton=document.createElement('button');exportButton.textContent='导出';exportButton.onclick=()=>run(async()=>{const data=await send('exportBackup',{id:b.id});const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='bridge-backup-'+b.time+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});item.append(restore,exportButton);$('backups').append(item);
+    const exportButton=document.createElement('button');exportButton.textContent='导出';exportButton.onclick=()=>run(async()=>download(await send('exportBackup',{id:b.id})));item.append(restore,exportButton);$('backups').append(item);
     if(d.journal?.backupId===b.id){const keep=document.createElement('button');keep.textContent='保留当前收藏夹并解除中断';keep.onclick=()=>run(async()=>{if(confirm('将检查当前收藏夹是否包含恢复点中的全部内容，保存当前备份并暂停自动同步；检查通过后解除中断记录。不会覆盖收藏夹或写入云端。继续？')){await send('keepCurrentBookmarks',{id:b.id});await refresh(true);}});item.append(keep);}
   }
 }
+function download(data){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='bridge-backup-'+data.time+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 async function run(fn){document.querySelectorAll('button').forEach(b=>b.disabled=true);try{await fn();}catch(e){try{await refresh();}catch{}notify(e.message);}finally{document.querySelectorAll('button').forEach(b=>b.disabled=false);}}
 $('config').addEventListener('input',()=>{dirty=true;});
 $('config').onsubmit=e=>{e.preventDefault();return run(async()=>{
@@ -43,6 +44,9 @@ $('diagnose').onclick=()=>run(async()=>{
   notify('正在检测 WebDAV 目录，不会写入数据…');
   const result=await send('diagnose',{config:{url,username:c.username,password:c.password}});await refresh();notify(result);
 });
+$('backupNow').onclick=()=>run(async()=>{const data=await send('backupNow');await refresh();download(data);notify('已备份并导出当前数据。文件为明文，请妥善保管。');});
+$('importBackup').onclick=()=>$('backupFile').click();
+$('backupFile').onchange=()=>run(async()=>{const input=$('backupFile'),file=input.files[0];try{if(!file)return;if(file.size>LIMIT)throw Error('备份文件过大。');let backup;try{backup=JSON.parse(await file.text());}catch{throw Error('备份文件不是有效的 JSON。');}await send('importBackup',{backup});await refresh();}finally{input.value='';}});
 $('clearPass').onclick=()=>run(async()=>{await send('clearPass');$('pass').value='';await refresh(true);});
 $('release').onclick=()=>run(async()=>{await send('release');await refresh(true);});
 document.querySelectorAll('[data-reveal]').forEach(b=>b.onclick=()=>{const input=$(b.dataset.reveal);input.type=input.type==='password'?'text':'password';b.textContent=input.type==='password'?'显示':'隐藏';});

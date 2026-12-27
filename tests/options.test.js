@@ -15,6 +15,7 @@ async function setup(){
     messages.push(m);
     if(m.action==='load')return {ok:true,data:{config,hasPass:true,backups,journal,status}};
     if(m.action==='save'){config=m.config;return {ok:true};}
+    if(m.action==='importBackup')return {ok:true};
     if(['upload','download','sync'].includes(m.action)){
       if(fail){backups=[{id:'point',time:1,reason:'覆盖本机前自动备份'}];journal={backupId:'point'};status={message:'模拟应用中断',time:Date.now()};return {ok:false,error:status.message};}
       status={message:m.action+' success',time:Date.now()};return {ok:true};
@@ -51,5 +52,15 @@ test('An application failure immediately refreshes the recovery point and its ba
     const point=f.element('backups').children[0];assert.ok(point);
     assert.match(point.children[0].textContent,/覆盖本机前自动备份.*中断恢复点/);
     assert.ok(point.children.some(c=>c.textContent==='保留当前收藏夹并解除中断'));
+  }finally{f.close();}
+});
+test('Backup export and import buttons send the parsed file, reject invalid JSON and reset the picker',async()=>{
+  const f=await setup();try{
+    const input=f.element('backupFile');
+    input.files=[{size:10,text:async()=>'{"data":{"bookmarks":{}}}'}];input.value='x';await input.onchange();
+    assert.deepEqual(f.messages.filter(m=>m.action==='importBackup').map(m=>m.backup),[{data:{bookmarks:{}}}]);assert.equal(input.value,'');
+    input.files=[{size:10,text:async()=>'not json'}];await input.onchange();assert.match(f.element('status').textContent,/不是有效的 JSON/);
+    input.files=[{size:20*1024*1024,text:async()=>'{}'}];await input.onchange();assert.match(f.element('status').textContent,/过大/);
+    assert.equal(f.messages.filter(m=>m.action==='importBackup').length,1);
   }finally{f.close();}
 });

@@ -26,15 +26,16 @@ export class WebDAV {
     if(r.status!==207) throw Error(`目录探测返回 HTTP ${r.status}，未取得预期的 WebDAV 207 响应，无法确认目录可用。`);
     return 'WebDAV 目录请求已收到 HTTP 207。网络连接与目录探测已完成；尚未验证写权限、同步文件或加密口令。';
   }
-  async read(allowEmpty=false) {
+  async read() {
     const r=await this.request('GET');
     if(r.status===404) return {doc:null,etag:null};
     if(!r.ok) throw Error(`WebDAV 读取失败（HTTP ${r.status}）。`);
     const reader=r.body.getReader(); let size=0; const chunks=[];
     while(true) {const {done,value}=await reader.read(); if(done) break; size+=value.length; if(size>LIMIT) {await reader.cancel();throw Error('云端文件过大。');} chunks.push(value);}
     const all=new Uint8Array(size); let offset=0; for(const c of chunks){all.set(c,offset);offset+=c.length;}
-    // LOCK on a missing file may create an empty resource (RFC 4918).
-    if(allowEmpty && size===0) return {doc:null,etag:r.headers.get('etag')};
+    // LOCK on a missing file may create an empty resource (RFC 4918). If that
+    // client died before PUT, the leftover must not block every later sync.
+    if(size===0) return {doc:null,etag:r.headers.get('etag')};
     let doc; try {doc=JSON.parse(new TextDecoder().decode(all));} catch {throw Error('云端文件不是有效的加密 JSON。');}
     return {doc,etag:r.headers.get('etag')};
   }
@@ -50,7 +51,7 @@ export class WebDAV {
     if(!token || !/^<[^<>\s]+>$/.test(token)) throw Error('服务器未提供有效的 WebDAV 锁令牌，已停止写入。');
     let wrote=false;
     try {
-      const current=await this.read(lock.status===201 && !previous.doc);
+      const current=await this.read();
       // Compare the encrypted envelope, too: a server may ignore If-Match or
       // return the same ETag for same-size changes within one clock tick.
       if(JSON.stringify(current.doc)!==JSON.stringify(previous.doc) || (previous.doc && current.etag!==previous.etag)) throw Error('[HTTP 412] 云端文件已被另一客户端修改，请重新同步。');
@@ -65,8 +66,8 @@ export class WebDAV {
     }
   }
   async conditionalWrite(doc,previous) {
-    if(previous.doc && (!previous.etag || previous.etag.startsWith('W/'))) throw Error('服务器未提供强 ETag，无法安全覆盖云端文件。请启用 ETag 支持。');
-    const headers={'Content-Type':'application/json',...(previous.doc?{'If-Match':previous.etag}:{'If-None-Match':'*'})};
+    if(previous.doc && !previous.etag || previous.etag?.startsWith('W/')) throw Error('服务器未提供强 ETag，无法安全覆盖云端文件。请启用 ETag 支持。');
+    const headers={'Content-Type':'application/json',...(previous.etag?{'If-Match':previous.etag}:{'If-None-Match':'*'})};
     const r=await this.request('PUT',headers,JSON.stringify(doc));
     if(!r.ok) throw Error(`WebDAV 写入失败（HTTP ${r.status}）。请确认文件夹存在并允许 PUT。`);
   }
