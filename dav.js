@@ -1,7 +1,7 @@
 import {endpoint,LIMIT,b64,encode} from './core.js';
 export class WebDAV {
   // Window.fetch requires its native receiver; never call it as a WebDAV method.
-  constructor(config, fetcher=(...args)=>globalThis.fetch(...args)) { this.directory=endpoint(config.url); this.url=this.directory+'bridge-sync-v1.enc.json'; this.auth='Basic '+b64(encode(config.username+':'+config.password)); this.fetcher=fetcher; }
+  constructor(config, fetcher=(...args)=>globalThis.fetch(...args), file='bridge-sync-v1.enc.json') { this.directory=endpoint(config.url); this.url=this.directory+file; this.auth='Basic '+b64(encode(config.username+':'+config.password)); this.fetcher=fetcher; }
   async request(method,headers={},body,url=this.url) {
     let response;
     try { response=await this.fetcher(url,{method,headers:{Authorization:this.auth,...headers},body,cache:'no-store',credentials:'omit',redirect:'manual',signal:AbortSignal.timeout(20000)}); }

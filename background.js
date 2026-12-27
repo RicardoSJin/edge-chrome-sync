@@ -1,9 +1,10 @@
 import {encrypt,decrypt,endpoint,hash,validateData,validateDoc,winner,bookmarksContain,massDeletion,parseBackup,SKEW,PRIVACY,FONTS} from './core.js';
 import {capture,apply,preflight,releaseSettings} from './browser.js';
 import {WebDAV} from './dav.js';
+import {LIST_FORMAT,LIST_FILE,emptyList,browserLabel,installedList,validateList,editList} from './extensions.js';
 let busy=false, applying=false, generation=0, pendingEvent=Promise.resolve();
 const local=chrome.storage.local, session=chrome.storage.session;
-const initial={url:'',username:'',password:'',groups:['bookmarks'],interval:15,auto:false,remember:false,consent:false};
+const initial={url:'',username:'',password:'',groups:['bookmarks'],interval:15,auto:false,remember:false,consent:false,extensions:false,deviceName:''};
 // Setting APIs only overwrite keys present in the source snapshot.
 const appliedData=(group,current,source)=>group==='bookmarks'?{...source,mobile:source.mobile||[]}:{...current,...source};
 async function secret() {const s=await session.get('pass'),l=await local.get('pass');return s.pass||l.pass;}
@@ -106,10 +107,12 @@ async function sync(direction='auto') {
 }
 async function save(input) {
   const old=(await local.get('config')).config||initial;
-  const config={url:endpoint(input.url),username:String(input.username||''),password:String(input.password||''),groups:['bookmarks','privacy','fonts'].filter(g=>input.groups?.includes(g)),interval:Number(input.interval),auto:!!input.auto,remember:!!input.remember,consent:!!input.consent};
+  const config={url:endpoint(input.url),username:String(input.username||''),password:String(input.password||''),groups:['bookmarks','privacy','fonts'].filter(g=>input.groups?.includes(g)),interval:Number(input.interval),auto:!!input.auto,remember:!!input.remember,consent:!!input.consent,extensions:!!input.extensions,deviceName:String(input.deviceName||'').trim().slice(0,100)};
   if(!config.groups.length||![5,15,30,60].includes(config.interval)||!config.consent)throw Error('请选择同步项目、有效间隔，并确认覆盖规则。');
   if(config.username.includes(':'))throw Error('WebDAV 账户名不能包含冒号。');
   for(const g of config.groups.filter(g=>g!=='bookmarks'))if(!await chrome.permissions.contains({permissions:[g==='fonts'?'fontSettings':g]}))throw Error('未授予所选设置的权限。');
+  if(config.extensions&&!config.deviceName)throw Error('请填写本机名称，用于在插件清单中区分设备。');
+  if(config.extensions&&!await chrome.permissions.contains({permissions:['management']}))throw Error('未授予读取已安装插件的权限。');
   await requireHost(config.url);
   const pass=input.pass||await secret();if(!pass||pass.length<12)throw Error('加密口令至少需要 12 个字符。');
   const {journal}=await local.get('journal');if(journal)throw Error('请先恢复中断前的备份，再更改配置。');
@@ -121,6 +124,35 @@ async function save(input) {
   await local.set({config,state});
   await schedule(config,state);
   await status(initializedGroups(config,state)?'配置已保存。':'配置已保存。请先选择上传或下载方向完成首次同步，再使用自动双向同步。');
+}
+// Runs independently of bookmark sync: it only touches its own cloud file and
+// this device's entry, so it needs neither a direction nor the shared lock.
+let listQueue=Promise.resolve();
+function syncList(edit) {const run=listQueue.then(()=>exchangeList(edit));listQueue=run.catch(()=>{});return run;}
+async function exchangeList(edit) {
+  const {config=initial,listDevice}=await local.get(['config','listDevice']);
+  if(!config.extensions)throw Error('请先勾选“插件清单”并保存配置。');
+  if(!await chrome.permissions.contains({permissions:['management']}))throw Error('[插件权限缺失] 请重新保存配置，并允许读取已安装的插件。');
+  await requireHost(config.url);
+  const pass=await secret();if(!pass)throw Error('请填写独立加密口令并保存，再读取插件清单。');
+  const device=listDevice||crypto.randomUUID();if(!listDevice)await local.set({listDevice:device});
+  const dav=new WebDAV(config,undefined,LIST_FILE);
+  for(let attempt=1;;attempt++) {
+    const remote=await dav.read();let doc=emptyList();
+    if(remote.doc)doc=validateList(await decrypt(remote.doc,pass,LIST_FORMAT));
+    else {
+      // A mistyped passphrase must not create a list the other devices cannot open.
+      const main=await new WebDAV(config).read();if(main.doc)await decrypt(main.doc,pass);
+    }
+    const before=await hash(doc),old=doc.devices[device];
+    const mine={name:config.deviceName,browser:browserLabel(navigator.userAgentData),extensions:installedList(await chrome.management.getAll(),chrome.runtime.id)};
+    if(!old||await hash({...old,...mine})!==await hash(old))doc.devices[device]={...old,...mine,time:Date.now()};
+    if(edit)editList(doc,edit,device);
+    if(await hash(doc)===before)return {doc,device};
+    try {await dav.write(await encrypt(validateList(doc),pass,LIST_FORMAT),remote);return {doc,device};}
+    // Another device saved first: reapply this edit to its result.
+    catch(e) {if(attempt===3||!/\[HTTP 4(12|23)\]/.test(e.message))throw e;await new Promise(r=>setTimeout(r,300*attempt));}
+  }
 }
 async function restore(id) {
   const {backups=[],state={}}=await local.get(['backups','state']);const b=backups.find(x=>x.id===id);if(!b)throw Error('备份不存在。');
@@ -188,19 +220,28 @@ async function dispatch(m) {
   if(m.action==='release'){await pause();await releaseSettings();return status('已释放隐私与字号设置控制，自动同步已暂停。');}
   if(m.action==='backupNow')return backupNow();
   if(m.action==='importBackup')return importBackup(m.backup);
+  if(m.action==='extensions')return syncList(m.edit);
   if(m.action==='exportBackup'){const {backups=[]}=await local.get('backups');return backups.find(x=>x.id===m.id);}
   throw Error('不支持的操作。');
 }
 async function locked(fn) {if(busy)throw Error('已有操作正在进行，请稍候。');busy=true;try{return await fn();}finally{busy=false;}}
 chrome.runtime.onMessage.addListener((m,sender,respond)=>{
   if(sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL('options.html'))return false;
+  // Extension list errors stay in their own card and never replace the sync status.
+  if(m.action==='extensions'){dispatch(m).then(data=>respond({ok:true,data})).catch(e=>respond({ok:false,error:e.message}));return true;}
   (m.action==='load'?dispatch(m):locked(()=>dispatch(m))).then(data=>respond({ok:true,data})).catch(async e=>{await status(e.message);respond({ok:false,error:e.message});});return true;
 });
 chrome.action.onClicked.addListener(()=>chrome.runtime.openOptionsPage());
-chrome.alarms.onAlarm.addListener(async a=>{if(!['periodic','changed'].includes(a.name)||busy)return;const {config,state={}}=await local.get(['config','state']);if(config?.auto&&initializedGroups(config,state))await locked(()=>sync()).catch(e=>status(e.message));});
+chrome.alarms.onAlarm.addListener(async a=>{if(a.name==='extensions')return syncList().catch(()=>{});if(!['periodic','changed'].includes(a.name)||busy)return;const {config,state={}}=await local.get(['config','state']);if(config?.auto&&initializedGroups(config,state))await locked(()=>sync()).catch(e=>status(e.message));});
 function changed(group){if(applying)return;generation++;const time=Date.now();pendingEvent=pendingEvent.then(()=>local.set({['changed_'+group]:time})).catch(()=>{});chrome.alarms.create('changed',{delayInMinutes:0.5});}
 for(const event of ['onCreated','onRemoved','onChanged','onMoved','onChildrenReordered','onImportEnded'])chrome.bookmarks[event]?.addListener(()=>changed('bookmarks'));
 for(const p of PRIVACY)p.split('.').reduce((o,k)=>o?.[k],chrome.privacy)?.onChange?.addListener(()=>changed('privacy'));
 for(const f of FONTS)chrome.fontSettings?.['on'+f+'Changed']?.addListener(()=>changed('fonts'));
-async function boot(){await local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});const {config,state={}}=await local.get(['config','state']);if(config)await schedule(config,state);}
+// Keeps the cloud list current even if this browser is later reset. Failures wait
+// for the next change, browser start or visit to the settings page.
+async function listChanged(){if((await local.get('config')).config?.extensions)await chrome.alarms.create('extensions',{delayInMinutes:0.5});}
+function watchExtensions(){for(const event of ['onInstalled','onUninstalled','onEnabled','onDisabled'])chrome.management?.[event]?.addListener(listChanged);}
+watchExtensions();
+chrome.permissions.onAdded?.addListener(p=>{if(p.permissions?.includes('management'))watchExtensions();});
+async function boot(){await local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});const {config,state={}}=await local.get(['config','state']);if(config)await schedule(config,state);await listChanged();}
 chrome.runtime.onInstalled.addListener(boot);chrome.runtime.onStartup.addListener(boot);

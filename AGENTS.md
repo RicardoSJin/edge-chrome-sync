@@ -1,11 +1,11 @@
 # 开发与验证
 
-- Manifest V3、原生 JavaScript ES modules，无构建依赖。运行 `node --test tests/*.test.js`；测试覆盖 core、browser、WebDAV 和后台消息集成。
+- Manifest V3、原生 JavaScript ES modules，无构建依赖。运行 `node --test tests/*.test.js`；测试覆盖 core、browser、WebDAV、插件清单和后台消息集成。
 - `core.js` 中的快照摘要必须忽略对象字段顺序，同时保留数组顺序。Chrome 扩展存储可能重排字典键；集成测试的存储模拟必须保留这种行为。
 - 变更摘要算法时，根据已存的 `records[group].data` 比较内容，不能把旧 `hash` 不匹配当作用户新编辑并刷新时间，否则可能覆盖较新的云端快照。
 - `journal` 表示未完成应用。不得直接清除：恢复前保留备份；仅收藏夹的保留当前恢复路径必须验证旧恢复点全部内容仍在、备份当前数据、保留原恢复点，并检查并发编辑。成功后暂停自动同步、将收藏夹标为未初始化，下次必须由用户选择上传或下载方向。
 - 个人收藏夹导出、浏览器配置、WebDAV 凭据和恢复材料不得加入 Git。真实恢复和往返同步未执行时，明确标注待验证。
-- Edge 实测会忽略 `optional_permissions` 中的 `fontSettings`；放在必需 `permissions` 中，并只在用户勾选字号后参与同步。保存配置时只申请所选可选权限（privacy）与目标站点，不重复申请字号权限。变更权限声明时同步更新 `PRIVACY.md` 和选项页保存测试。
+- Edge 实测会忽略 `optional_permissions` 中的 `fontSettings`；放在必需 `permissions` 中，并只在用户勾选字号后参与同步。保存配置时只申请所选可选权限（privacy、management）与目标站点，不重复申请字号权限。变更权限声明时同步更新 `PRIVACY.md` 和选项页保存测试。
 - v1.1.0 有 `upload`（本机覆盖云端）、`download`（云端覆盖本机）、`sync`（按时间双向）三个后台动作。手动方向不比较时间；无条目合并功能。首次连接、新增类别及保留当前恢复后，未初始化类别禁止双向操作和自动调度，需先手动选择方向。
 - 下载不得发送 PUT / LOCK / UNLOCK；云端缺少任一所选类别时整次下载失败，不回退成上传或部分应用。上传不调用本机 apply；覆盖已有云端类别前将其旧内容备份到本地，其他云端类别保留。两种方向都先验证现有密文，错误口令不得覆盖云端。
 - 首次上传成功后若已选择自动同步，需要建立闹钟；闹钟处理器通过 `()=>sync()` 调用，不能把闹钟对象误当作方向参数。发生错误时设置页刷新备份与恢复标记，避免创建了恢复点却不显示。
@@ -15,3 +15,7 @@
 - `massDeletion` 只在 `auto` 方向检查（含“立即双向同步”），在备份、PUT 和 apply 之前抛错。不要给手动方向加这个限制，那是用户确认后的出口。
 - `importBackup` 只把数据加入备份列表，不改浏览器；必须经 `parseBackup` 校验。中断期间新增备份要传 `journal?.backupId` 保护恢复点。浏览器 `Bookmarks` 文件出现无法识别且非空的根目录时拒绝导入，不要静默丢弃。
 - `dav.read()` 把 0 字节文件当作不存在；写入时有 ETag 就用 `If-Match`，否则用 `If-None-Match: *`。
+- 插件清单（`extensions.js`）单独存 `bridge-extensions-v1.enc.json`，加密标识为 `LIST_FORMAT`。不要把它并入 `bridge-sync-v1.enc.json`：1.2.0 及更早版本遇到未知类别会拒绝整份文档，收藏夹也无法同步。
+- `exchangeList` 走独立队列 `listQueue`，不占用 `busy`，设备 ID 存 `listDevice`，不读写 `state`；只替换本机条目，保留其他设备条目和未知字段，412 / 423 时重新读取后重放，最多 3 次。内容不变不写云端。清单文件不存在时先用收藏夹密文验证口令，避免错误口令建出其他设备打不开的清单。
+- 清单错误只显示在清单卡片，后台失败静默等待下次触发，不写 `status`。`management` 只读：不调用 `setEnabled`、`uninstall`。
+- 同一插件按 ID 或规范化名称归为一组（两个商店 ID 不同，本地加载的 ID 随目录变化）；“不再安装”记录存 `ids` 数组，按同样规则匹配。

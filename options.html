@@ -20,6 +20,8 @@
 <label class="check choice"><input type="checkbox" id="bookmarks" checked><span>收藏夹<small>收藏夹栏、其他收藏夹、移动收藏夹；保留层级与顺序。</small></span></label>
 <label class="check choice"><input type="checkbox" id="privacy"><span>隐私与服务偏好<small>网络预测、错误页面建议、地址与信用卡自动填充开关、密码保存开关、搜索建议、Do Not Track。</small></span></label>
 <label class="check choice"><input type="checkbox" id="fonts"><span>网页字号<small>默认字号、等宽字号、最小字号。</small></span></label>
+<label class="check choice"><input type="checkbox" id="extensions"><span>插件清单<small>把本机插件的名称、ID、来源和启用状态加密上传，供各设备对照。只列出差异，不会自动安装或删除，也不受覆盖方向影响。</small></span></label>
+<label id="deviceNameField" hidden>本机名称<input id="deviceName" maxlength="100" autocomplete="off" placeholder="例如：台式机 Edge"><small>用于在清单中区分设备；同一台电脑的不同浏览器请分别命名。</small></label>
 </div>
 <div class="schedule"><label class="check"><input id="auto" type="checkbox"><span>自动双向同步</span></label><label>检查间隔<select id="interval"><option value="5">5 分钟</option><option value="15" selected>15 分钟</option><option value="30">30 分钟</option><option value="60">60 分钟</option></select></label></div>
 <label class="check consent"><input type="checkbox" id="consent" required><span>我了解：上传以本机为准，下载以云端为准，覆盖所选类别的全部内容。<small>双向同步采用较新的整类快照，不保留被覆盖端的独有条目。覆盖前保存备份，最近 5 份可恢复。</small></span></label>
@@ -33,8 +35,14 @@
 <p class="footnote">修改配置后请先保存；操作期间请勿编辑收藏夹。自动同步默认关闭。</p>
 </form></section>
 <aside><section class="card status-card"><span class="eyebrow">同步状态</span><div id="status" role="status" aria-live="polite">尚未同步</div><p id="statusTime"></p><span id="keyState" class="badge">口令未设置</span><p id="recovery" class="warning" hidden></p></section>
+<section class="card"><div class="list-head"><h2>插件清单</h2><button id="listRefresh" type="button" class="text-button" hidden>刷新</button></div><p id="listStatus" role="status" aria-live="polite"></p>
+<div id="listBody" hidden>
+<div id="listRemove" hidden></div><div id="listMissing"></div>
+<details id="retiredBox"><summary id="retiredTitle">不再安装</summary><p>标记对所有设备生效：不再提示安装，仍装着的设备会提醒删除。</p><div id="listRetired"></div><textarea id="retireInput" rows="3" aria-label="要标记为不再安装的插件" placeholder="粘贴商店链接或插件 ID，每行一个，可带名称" spellcheck="false"></textarea><button id="retireAdd" type="button">标记为不再安装</button></details>
+<details id="deviceBox"><summary id="deviceTitle">设备</summary><div id="listDevices"></div></details>
+</div></section>
 <section class="card"><h2>配置迁移</h2><p>复制连接地址、账户和同步偏好到另一个浏览器。服务器密码和加密口令需要单独填写。</p><div class="inline-actions"><button id="copy" type="button">复制配置</button><button id="import" type="button">导入配置</button></div><textarea id="transfer" rows="4" aria-label="待导入的配置" placeholder="在这里粘贴配置，再点击导入" spellcheck="false"></textarea></section>
 <section class="card"><h2>本地备份</h2><p>包含本机覆盖前备份及手动上传前的云端快照。恢复会覆盖本机对应类别，并暂停自动同步。导出文件为明文，请妥善保管。</p><p>重装系统或换电脑前可导出当前数据；导入支持导出的备份，以及浏览器配置目录中的 <code>Bookmarks</code> 文件。导入后仍需点击“恢复”才会改动本机。</p><div class="inline-actions"><button id="backupNow" type="button">备份并导出当前数据</button><button id="importBackup" type="button">导入备份文件</button><input id="backupFile" type="file" hidden></div><div id="backups">还没有备份</div></section>
-<section class="card scope"><h2>同步范围说明</h2><p>浏览器不开放所有设置。此插件不支持默认搜索引擎、启动页、主题、登录密码、Cookie、浏览历史、已安装扩展及其他扩展的内部配置。</p><p>首次连接前建议关闭浏览器自带的收藏夹同步，避免两套同步同时改动数据。</p><button id="release" type="button" class="text-button">释放隐私与字号设置控制</button></section></aside></div>
+<section class="card scope"><h2>同步范围说明</h2><p>浏览器不开放所有设置。此插件不支持默认搜索引擎、启动页、主题、登录密码、Cookie、浏览历史及其他扩展的内部配置。插件只能对照清单，需要自己点击安装。</p><p>首次连接前建议关闭浏览器自带的收藏夹同步，避免两套同步同时改动数据。</p><button id="release" type="button" class="text-button">释放隐私与字号设置控制</button></section></aside></div>
 <footer>数据只发送到你指定的 WebDAV · 无账号注册 · 无统计追踪</footer>
 </main><script src="options.js" type="module"></script></body></html>
