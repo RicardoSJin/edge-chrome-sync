@@ -1,4 +1,4 @@
-import {encrypt,decrypt,endpoint,hash,validateData,validateDoc,winner,bookmarksContain,PRIVACY,FONTS} from './core.js';
+import {encrypt,decrypt,endpoint,hash,validateData,validateDoc,winner,bookmarksContain,massDeletion,parseBackup,SKEW,PRIVACY,FONTS} from './core.js';
 import {capture,apply,preflight,releaseSettings} from './browser.js';
 import {WebDAV} from './dav.js';
 let busy=false, applying=false, generation=0, pendingEvent=Promise.resolve();
@@ -34,7 +34,7 @@ async function sync(direction='auto') {
   await requireHost(config.url);
   const pass=await secret();if(!pass)throw Error('请填写独立加密口令并保存后同步。');
   const startGeneration=generation;
-  const device=state.device||crypto.randomUUID();
+  const device=state.device||crypto.randomUUID(),manual=direction!=='auto';
   const current={}, records={...state.records}, initialized={...state.initialized};
   for(const group of config.groups) {
     current[group]=validateData(group,await capture(group));
@@ -46,11 +46,18 @@ async function sync(direction='auto') {
       const observed=mark>(records[group]?.time||0)?mark:Date.now();
       records[group]={data:current[group],time:Math.max(observed,(records[group]?.time||0)+1),device,hash:digest};
     } else records[group]={...records[group],hash:digest};
+    if(records[group].time>Date.now()+SKEW) {
+      // Stamped while this computer's clock was ahead; only an explicit direction may discard that order.
+      if(!manual)throw Error('本机记录的修改时间晚于当前时间（系统时间可能调整过），无法判断新旧。请选择“覆盖（云端）上传”或“（从云端）覆盖本机”。');
+      records[group].time=Date.now();
+    }
   }
   // Persist observed edits before networking so a retry cannot refresh their timestamps.
   await local.set({state:{...state,device,records,initialized}});
   const dav=new WebDAV(config),remote=await dav.read();
-  const cloud=remote.doc?validateDoc(await decrypt(remote.doc,pass)):{version:1,groups:{}};
+  const cloud=remote.doc?validateDoc(await decrypt(remote.doc,pass),{allowFuture:manual}):{version:1,groups:{}};
+  const cloudHash=await hash(cloud);
+  for(const r of Object.values(cloud.groups))if(r.time>Date.now()+SKEW)r.time=Date.now();
   if(direction==='download') {
     const missing=config.groups.filter(g=>!cloud.groups[g]);
     if(missing.length)throw Error('云端缺少所选类别：'+missing.map(g=>({bookmarks:'收藏夹',privacy:'隐私偏好',fonts:'字号'})[g]).join('、')+'。请先在来源设备上传；本机未被覆盖。');
@@ -60,6 +67,8 @@ async function sync(direction='auto') {
     const win=direction==='upload'
       ?{data:current[group],time:Math.max(Date.now(),(cloud.groups[group]?.time||0)+1,records[group].time+1),device}
       :direction==='download'?cloud.groups[group]:winner(records[group],cloud.groups[group],false);
+    const lost=!manual&&group==='bookmarks'&&(win===records[group]?cloud.groups[group]&&massDeletion(cloud.groups[group].data,win.data):massDeletion(current[group],win.data));
+    if(lost)throw Error(`双向同步已停止：${win===records[group]?'云端':'本机'}收藏夹将从 ${lost.from} 条减少到 ${lost.to} 条，可能是浏览器重置或误删。两端均未改动；确认哪一端正确后，请手动选择“覆盖（云端）上传”或“（从云端）覆盖本机”。`);
     nextDoc.groups[group]={data:win.data,time:win.time,device:win.device};
     nextLocal[group]=appliedData(group,current[group],win.data);
     if(await hash(nextLocal[group])!==await hash(current[group])) changes[group]=group==='bookmarks'?nextLocal[group]:win.data;
@@ -72,7 +81,7 @@ async function sync(direction='auto') {
   };
   await assertUnchanged();
   // A download never writes back to the server, even for first use or missing data.
-  const needsWrite=direction!=='download'&&await hash(nextDoc)!==await hash(cloud);
+  const needsWrite=direction!=='download'&&await hash(nextDoc)!==cloudHash;
   let backupId;
   if(Object.keys(changes).length) backupId=await backup(current,'覆盖本机前自动备份');
   if(direction==='upload'&&needsWrite) {
@@ -126,6 +135,17 @@ async function restore(id) {
   await local.set({state:{...state,records,initialized}});await local.remove('journal');
   await status('备份已恢复。自动同步已暂停，请先选择上传或下载方向，再恢复双向同步。',true);
 }
+async function backupNow() {
+  const {config=initial,journal}=await local.get(['config','journal']),data={};
+  for(const g of config.groups)data[g]=validateData(g,await capture(g));
+  const id=await backup(data,'手动备份',journal?.backupId);
+  return (await local.get('backups')).backups.find(b=>b.id===id);
+}
+async function importBackup(input) {
+  const {data,time,source}=parseBackup(input),{journal}=await local.get('journal');
+  await backup(data,`导入的${source}${time?'（原备份时间 '+new Date(time).toLocaleString('zh-CN')+'）':''}`,journal?.backupId);
+  await status('备份已导入，尚未改动本机数据。请在“本地备份”中核对后点击“恢复”。',true);
+}
 async function pause() {const {config=initial}=await local.get('config');await local.set({config:{...config,auto:false}});await chrome.alarms.clear('periodic');await chrome.alarms.clear('changed');}
 async function keepCurrentBookmarks(id) {
   await pendingEvent;
@@ -166,6 +186,8 @@ async function dispatch(m) {
   if(m.action==='restore'){await pause();return restore(m.id);}
   if(m.action==='keepCurrentBookmarks'){await pause();return keepCurrentBookmarks(m.id);}
   if(m.action==='release'){await pause();await releaseSettings();return status('已释放隐私与字号设置控制，自动同步已暂停。');}
+  if(m.action==='backupNow')return backupNow();
+  if(m.action==='importBackup')return importBackup(m.backup);
   if(m.action==='exportBackup'){const {backups=[]}=await local.get('backups');return backups.find(x=>x.id===m.id);}
   throw Error('不支持的操作。');
 }

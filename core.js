@@ -61,16 +61,39 @@ export function validateData(group, data) {
   } else throw Error('未知同步类别。');
   return data;
 }
-export function validateDoc(doc) {
+// Manual directions never compare times, so a snapshot stamped by a device with
+// a wrong clock stays recoverable there; automatic sync keeps rejecting it.
+export const SKEW = 300000;
+export function validateDoc(doc,{allowFuture=false}={}) {
   if(!doc || doc.version!==1 || !doc.groups || typeof doc.groups!=='object' || Array.isArray(doc.groups)) throw Error('不支持的同步数据版本。');
   for(const [group,r] of Object.entries(doc.groups)) {
-    if(!r || !Number.isSafeInteger(r.time)||r.time<0||r.time>Date.now()+300000||typeof r.device!=='string'||r.device.length>100) throw Error('修改时间或设备信息异常，请检查系统时间。');
+    if(!r || !Number.isSafeInteger(r.time)||r.time<0||typeof r.device!=='string'||r.device.length>100) throw Error('修改时间或设备信息异常，请检查系统时间。');
+    if(!allowFuture&&r.time>Date.now()+SKEW) throw Error('快照的修改时间晚于当前时间，无法判断新旧。请先校准系统时间，再在数据正确的设备上点击“覆盖（云端）上传”。');
     validateData(group,r.data);
   }
   return doc;
 }
 // Categories are independent snapshots. A tie goes to the remote snapshot.
 export function winner(local,remote,first) { return remote && (first || !local || remote.time>=local.time) ? remote : local; }
+export function countBookmarks(data) {const count=nodes=>(nodes||[]).reduce((n,x)=>n+(x.url!==undefined?1:count(x.children)),0);return ['bar','other','mobile'].reduce((n,k)=>n+count(data?.[k]),0);}
+// A profile reset or failed import looks like a mass deletion. Automatic sync
+// must not spread it; an explicit direction still can.
+export function massDeletion(before,after) {const from=countBookmarks(before),to=countBookmarks(after);return from>=20&&to<from/2?{from,to}:null;}
+// Accepts an exported bridge backup or the "Bookmarks" file in a Chrome / Edge
+// profile folder, which the browsers themselves cannot import.
+export function parseBackup(input) {
+  let time=Number.isSafeInteger(input?.time)?input.time:0,data=input?.data,source='桥同步备份';
+  if(input?.roots?.bookmark_bar) {
+    const {bookmark_bar,other,synced,...rest}=input.roots;
+    if(Object.values(rest).some(r=>r?.children?.length)) throw Error('浏览器收藏夹文件含无法识别的根目录，停止导入以免遗漏。');
+    const convert=n=>n.type==='url'?{title:n.name,url:n.url}:{title:n.name,children:(n.children||[]).map(convert)};
+    data={bookmarks:Object.fromEntries(Object.entries({bar:bookmark_bar,other,mobile:synced}).map(([k,r])=>[k,(r?.children||[]).map(convert)]))};
+    time=0;source='浏览器收藏夹文件';
+  }
+  if(!data||typeof data!=='object'||Array.isArray(data)||!Object.keys(data).length) throw Error('不是桥同步导出的备份，也不是浏览器的 Bookmarks 文件。');
+  for(const [group,value] of Object.entries(data)) validateData(group,value);
+  return {data,time,source};
+}
 // Recovery-only containment check. Duplicate folders are paired by occurrence;
 // no snapshot is combined or written by this function.
 export function bookmarksContain(current,required) {

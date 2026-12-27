@@ -36,7 +36,7 @@ export async function preflight(group,data) {
     for(const [k,nodes] of Object.entries(data)) if(!r[k]&&nodes.length) throw Error('目标浏览器缺少移动收藏夹目录，无法无损同步。');
     Object.values(r).forEach(n=>(n.children||[]).forEach(clean));
   } else for(const k of Object.keys(data)) {
-    if(group==='privacy'&&!setting(k)) throw Error('目标浏览器不支持一项隐私设置。');
+    if(group==='privacy'&&!setting(k)) throw Error('目标浏览器不支持一项隐私设置，或尚未授予隐私权限（勾选隐私类别并保存配置后会请求）。');
     const d=group==='privacy'?await api(setting(k),'get',{}):await api(chrome.fontSettings,'get'+k,{});
     requireChange(group,k,d,data[k]);
   }

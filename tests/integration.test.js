@@ -184,3 +184,48 @@ test('Password-manager-owned matching preferences do not block bookmark download
   assert.match((await message('download')).error,/地址自动填充.*当前值与目标不同/);assert.deepEqual(titles(),['cloud-bookmark']);assert.equal(chrome.storage.local.values.journal,undefined);
   assert.ok(!methods.includes('PUT'));
 });
+test('A wrong clock never locks out manual directions, while automatic sync refuses to guess',async()=>{
+  const hours=8*3600e3;
+  await ok('upload');chrome.storage.local.values.state.records.bookmarks.time=Date.now()+hours;
+  assert.match((await message('sync')).error,/系统时间可能调整过/);
+  await ok('upload');assert.ok(chrome.storage.local.values.state.records.bookmarks.time<Date.now()+1000);
+  const skewed=doc('skewed',Date.now()+hours);skewed.groups.fonts={time:Date.now()+hours,device:'remote',data:{DefaultFontSize:20}};
+  cloud=await encrypt(skewed,pass);etag++;const original=clone(cloud);
+  assert.match((await message('sync')).error,/校准系统时间/);assert.deepEqual(cloud,original);assert.deepEqual(titles(),['local']);
+  methods=[];await ok('download');assert.deepEqual(titles(),['skewed']);assert.deepEqual(methods,['GET']);assert.deepEqual(cloud,original);
+  assert.ok(chrome.storage.local.values.state.records.bookmarks.time<=Date.now());
+  await ok('upload');const repaired=await decrypt(cloud,pass);
+  for(const r of Object.values(repaired.groups))assert.ok(r.time<Date.now()+1000);
+  assert.deepEqual(repaired.groups.fonts.data,{DefaultFontSize:20});await ok('sync');
+});
+test('Automatic sync stops before spreading a mass deletion in either direction; manual directions still work',async()=>{
+  const many=n=>Array.from({length:n},(_,i)=>link('b'+i));
+  const setLocal=n=>{find('1').children=many(n).map(x=>({id:String(++serial),...x}));bookmarks.onRemoved.listeners.forEach(fn=>fn());};
+  setLocal(40);await ok('save',{config:{...config,auto:true}});await ok('upload');
+  const original=clone(cloud);setLocal(0);
+  await chrome.alarms.onAlarm.listeners[0]({name:'changed'});
+  assert.match(chrome.storage.local.values.status.message,/云端收藏夹将从 40 条减少到 0 条/);assert.deepEqual(cloud,original);assert.equal(chrome.storage.local.values.journal,undefined);
+  await ok('download');assert.equal(titles().length,40);
+  setLocal(25);await ok('sync');assert.equal((await decrypt(cloud,pass)).groups.bookmarks.data.bar.length,25,'ordinary clean-ups still sync');
+  cloud=await encrypt(doc('only-one',Date.now()+2000),pass);etag++;
+  assert.match((await message('sync')).error,/本机收藏夹将从 25 条减少到 1 条/);assert.equal(titles().length,25);
+  setLocal(2);await ok('upload');assert.equal((await decrypt(cloud,pass)).groups.bookmarks.data.bar.length,2);
+});
+test('Exported backups and browser Bookmarks files can be imported on a fresh installation, then restored explicitly',async()=>{
+  const exported=await ok('backupNow');assert.deepEqual(exported.data.bookmarks.bar,[link('local')]);assert.match(exported.reason,/手动备份/);assert.deepEqual(methods,[]);
+  for(const k of Object.keys(chrome.storage.local.values))delete chrome.storage.local.values[k];localBookmark('fresh');
+  await ok('importBackup',{backup:JSON.parse(JSON.stringify(exported))});assert.deepEqual(titles(),['fresh'],'importing must not change bookmarks');
+  await ok('restore',{id:chrome.storage.local.values.backups[0].id});assert.deepEqual(titles(),['local']);assert.equal(chrome.storage.local.values.config.auto,false);
+  const url=name=>({type:'url',id:'9',guid:'x',date_added:'1',name,url:'https://example.com/'+name}),folder=(name,children=[])=>({type:'folder',name,children});
+  const file={checksum:'x',version:1,roots:{bookmark_bar:folder('Bar',[url('a'),folder('F',[url('b')])]),other:folder('Other'),synced:folder('Mobile'),workspaces_v2:folder('W')}};
+  await ok('importBackup',{backup:file});assert.match(chrome.storage.local.values.backups[0].reason,/浏览器收藏夹文件/);
+  await ok('restore',{id:chrome.storage.local.values.backups[0].id});assert.deepEqual(titles(),['a','F']);
+  file.roots.workspaces_v2.children=[url('hidden')];assert.match((await message('importBackup',{backup:file})).error,/无法识别的根目录/);
+  for(const bad of [null,{},{data:{}},{data:{passwords:{}}},{data:{bookmarks:{bar:[{title:'x',url:'bad'}],other:[]}}}])assert.equal((await message('importBackup',{backup:bad})).ok,false);
+});
+test('Importing or exporting during an interrupted operation never evicts its recovery point',async()=>{
+  cloud=await encrypt(doc('remote'),pass);etag++;failRemove=true;assert.equal((await message('download')).ok,false);failRemove=false;
+  const point=chrome.storage.local.values.journal.backupId;
+  for(let i=0;i<6;i++)await ok('importBackup',{backup:await ok('backupNow')});
+  assert.equal(chrome.storage.local.values.backups.length,5);assert.ok(chrome.storage.local.values.backups.some(b=>b.id===point));
+});
